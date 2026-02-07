@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Login - Área de Membros</title>
+  <style>
+    body{font-family:system-ui;margin:32px}
+    .card{max-width:540px;border:1px solid #e5e7eb;border-radius:12px;padding:18px}
+    input{width:100%;padding:10px 12px;border:1px solid #d1d5db;border-radius:10px;margin-top:8px}
+    button{width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:#111827;color:#fff;font-weight:800;cursor:pointer}
+    .msg{margin-top:12px;white-space:pre-wrap;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;font-size:12px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Entrar</h2>
+    <p>Digite seu e-mail de membro para receber o link de acesso.</p>
+    <input id="email" type="email" placeholder="seu@email.com" />
+    <button id="btn">Enviar link</button>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <script type="module">
+    import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+
+    // ✅ Seus dados (como você enviou)
+    const SUPABASE_URL = "https://bwndoaekxahakbrajlxf.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJ3bmRvYWVreGFoYWticmFqbHhmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzAzOTI1NjQsImV4cCI6MjA4NTk2ODU2NH0.5cI6YKaqFqgq3_Gx1ZzVkT84U58PvScUYhxgTq_VQss";
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    // ✅ Para magic link: tem que ser uma URL COMPLETA
+    const REDIRECT_TO = window.location.origin + "/embedded-auto.html";
+
+    const msgEl = document.getElementById("msg");
+    const msg = (t) => msgEl.textContent = t;
+
+    const projectRef = new URL(SUPABASE_URL).hostname.split(".")[0];
+
+    function normEmail(e){ return (e || "").trim().toLowerCase(); }
+
+    async function debugReadMembers() {
+      // 1) Conta quantas linhas o ANON enxerga
+      const { count, error: cErr } = await supabase
+        .from("members")
+        .select("*", { count: "exact", head: true });
+
+      if (cErr) {
+        msg(
+          "DEBUG conexão:\n" +
+          "SUPABASE_URL: " + SUPABASE_URL + "\n" +
+          "PROJECT REF: " + projectRef + "\n\n" +
+          "ERRO count members:\n" + JSON.stringify(cErr, null, 2)
+        );
+        return;
+      }
+
+      // 2) Lê até 50 emails (debug)
+      const { data, error } = await supabase
+        .from("members")
+        .select("email,is_active,limit_numbers")
+        .order("email", { ascending: true })
+        .limit(50);
+
+      if (error) {
+        msg(
+          "DEBUG conexão:\n" +
+          "SUPABASE_URL: " + SUPABASE_URL + "\n" +
+          "PROJECT REF: " + projectRef + "\n\n" +
+          "DEBUG count members = " + count + "\n\n" +
+          "ERRO list members:\n" + JSON.stringify(error, null, 2)
+        );
+        return;
+      }
+
+      msg(
+        "DEBUG conexão:\n" +
+        "SUPABASE_URL: " + SUPABASE_URL + "\n" +
+        "PROJECT REF: " + projectRef + "\n\n" +
+        "DEBUG count members = " + count + "\n\n" +
+        "DEBUG primeiros registros:\n" + JSON.stringify(data, null, 2)
+      );
+    }
+
+    // roda ao abrir
+    debugReadMembers();
+
+    async function findMember(emailRaw) {
+      const email = normEmail(emailRaw);
+
+      // tentativa 1: match exato
+      const r1 = await supabase
+        .from("members")
+        .select("email,is_active,limit_numbers")
+        .eq("email", email)
+        .maybeSingle();
+
+      if (r1.error) return { step: "eq(email)", error: r1.error };
+      if (r1.data) return { step: "eq(email)", data: r1.data };
+
+      // tentativa 2: ilike exato (case-insensitive)
+      const r2 = await supabase
+        .from("members")
+        .select("email,is_active,limit_numbers")
+        .ilike("email", email)
+        .maybeSingle();
+
+      if (r2.error) return { step: "ilike(email)", error: r2.error };
+      if (r2.data) return { step: "ilike(email)", data: r2.data };
+
+      // tentativa 3: candidatos por substring
+      const r3 = await supabase
+        .from("members")
+        .select("email,is_active,limit_numbers")
+        .ilike("email", `%${email}%`)
+        .limit(10);
+
+      if (r3.error) return { step: "ilike(%email%)", error: r3.error };
+      return { step: "not_found", candidates: r3.data || [] };
+    }
+
+    document.getElementById("btn").addEventListener("click", async () => {
+      const emailInput = document.getElementById("email").value;
+      const email = normEmail(emailInput);
+      if (!email) return msg("Informe um e-mail.");
+
+      msg("Buscando membro para: " + email + "\nAguarde...");
+
+      const result = await findMember(emailInput);
+
+      if (result.error) {
+        return msg("Erro ao validar membro (" + result.step + "):\n" + JSON.stringify(result.error, null, 2));
+      }
+
+      if (result.step === "not_found") {
+        return msg(
+          "Não achei esse e-mail na tabela.\n" +
+          "Candidatos (ilike %email%):\n" +
+          JSON.stringify(result.candidates, null, 2) +
+          "\n\nDica: se o count no DEBUG for 0, o ANON não está enxergando linhas (RLS/policy ou projeto errado)."
+        );
+      }
+
+      const member = result.data;
+      if (!member.is_active) {
+        return msg("Achei o e-mail, mas is_active=false:\n" + JSON.stringify(member, null, 2));
+      }
+
+      // envia magic link
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: REDIRECT_TO }
+      });
+
+      if (error) return msg("Erro ao enviar o link:\n" + JSON.stringify(error, null, 2));
+      msg("✅ Link enviado! Verifique seu e-mail.\nRedirect:\n" + REDIRECT_TO);
+    });
+  </script>
+</body>
+</html>
